@@ -143,6 +143,10 @@ affecting the current room. After a disconnect it reconnects automatically with 
 - The room list on the left is sorted by "online count"; **double-click** (or select and press Enter / click "Join selected room") to switch rooms; password-protected rooms prompt for a password;
 - Type a keyword in the search box and click "Filter" to filter room names/descriptions live;
 - The right side shows the current song, room and online count, a **volume slider (dragging takes effect immediately, no need to wait for the next track)**, a **lyric panel (LRC highlights the current line in sync with playback)**, the request queue and a live log;
+- **Room status bar** (at the bottom of the window, shared by both GUIs; driven by the `ROOM_STATE` frame pushed after joining, with the same wording as the web UI):
+  shows the **skip rule** (`切歌率 X%` or `满 N 票切歌`), **playback mode** (normal / like-sorted / shuffle / single-loop / list-loop, active ones only),
+  **guest permissions** (allow / forbid / pending for requesting and skipping), **join wait times** (minutes before requesting / voting, or no wait),
+  **clear-on-leave vs keep requests**, and **default playlist random-unique vs in-order**; chips wrap automatically when the window is narrow;
 - **Skip (vote)** button: sends `/music/skip/vote` to the room; regular members vote (skipping happens when votes pass the threshold) while admins skip directly;
 - **Liking queued songs**: select a song in the queue and click "👍 点赞选中歌曲" below; liked rows show 👍 in a dedicated **"Like" column**,
   so you can see at a glance what you liked; the same song is only sent once per room (deduplicated) and the record is cleared on room change.

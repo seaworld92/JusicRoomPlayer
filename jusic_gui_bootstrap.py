@@ -188,6 +188,10 @@ class BootstrapGui(JusicGui):
         body.bind("<Map>", self._maybe_set_sash)
         body.bind("<Configure>", self._maybe_set_sash)
 
+        # 房间状态信息栏（切歌规则 / 播放模式 / 访客权限 / 等待时间等，来自 ROOM_STATE 帧）
+        self._room_state_bar = self._build_room_state_bar(shell)
+        self._room_state_bar.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 4))
+
         self._build_status_bar(shell)
 
         # 每 10 分钟自动刷新一次房间列表（静默，不打断操作/不刷屏）
@@ -603,7 +607,7 @@ class BootstrapGui(JusicGui):
     # ---------------- 底部状态栏 ---------------- #
     def _build_status_bar(self, shell):
         bar = ttb.Frame(shell, padding=(12, 0, 12, 10))
-        bar.grid(row=3, column=0, sticky="ew")
+        bar.grid(row=4, column=0, sticky="ew")
         self.status_var = tk.StringVar(
             value=f"后端 https://{self.args.host}{MUSIC_API} ｜ 未连接")
         ttb.Label(bar, textvariable=self.status_var, font=(FONT, 9)).pack(side="left")
@@ -709,6 +713,25 @@ class BootstrapGui(JusicGui):
     def _muted_color(self) -> str:
         return MUTED_DARK if self.style.theme_mode == "dark" else MUTED_LIGHT
 
+    def _room_state_palette(self) -> dict:
+        """房间状态信息栏配色跟随当前 ttkbootstrap 主题（明暗都适用）。"""
+        base = super()._room_state_palette()
+        style = getattr(self, "style", None)
+        colors = getattr(style, "colors", None)
+        if colors is None:
+            return base
+        muted = self._muted_color()
+        return {
+            "bg": getattr(colors, "bg", base["bg"]),
+            "label": muted,
+            "rate": getattr(colors, "primary", base["rate"]),
+            "rate_bg": getattr(colors, "inputbg", base["rate_bg"]),
+            "on": getattr(colors, "success", base["on"]),
+            "off": muted,
+            "pending": getattr(colors, "warning", base["pending"]),
+            "plain": getattr(colors, "fg", base["plain"]),
+        }
+
     def _restyle_custom_widgets(self):
         """把不受 ttk 主题影响的部件（次要文字、文本标签色、对话框底色）重新着色。"""
         colors = self.style.colors
@@ -734,6 +757,9 @@ class BootstrapGui(JusicGui):
                                       "muted": muted}, bold_tag="cur")
         # 点歌弹窗的结果列表：选中行底色跟随主题主色（弹窗开着时切换主题也同步）
         self._style_pick_tree()
+        # 房间状态信息栏
+        if getattr(self, "_room_state_bar", None) is not None:
+            self._render_room_state(getattr(self, "_room_state", None))
 
     def _restyle_text(self, widget, tag_colors, bold_tag=None):
         colors = self.style.colors

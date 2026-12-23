@@ -19,6 +19,7 @@ import asyncio
 import http.client
 import inspect
 import json
+import math
 import os
 import random
 import re
@@ -173,6 +174,149 @@ def human_seconds(ms) -> str:
         return "--:--"
     sec = int(ms) // 1000
     return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+# --------------------------------------------------------------------------- #
+# 房间状态（ROOM_STATE 帧，展示规则对齐网页端 describeRoomState / renderRoomState）
+# --------------------------------------------------------------------------- #
+# 播放模式（只展示开启项）；键名与后端 ROOM_STATE.data 一致
+ROOM_STATE_PLAYBACK_MODES = (
+    ("goodModel", "点赞排序"),
+    ("randomModel", "随机播放"),
+    ("musicCircleModel", "单曲循环"),
+    ("listCircleModel", "列表循环"),
+)
+# 访客权限（明确给出 true/false 时显示允许/禁止，缺失显示待同步）
+ROOM_STATE_PERMISSIONS = (
+    ("enableSearch", "访客点歌"),
+    ("enableSwitch", "访客切歌"),
+)
+
+
+def _room_state_number(value):
+    """把 ROOM_STATE 里的数值字段转成有限 float；布尔/空/非法值返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _format_minutes(value: float) -> str:
+    """分钟数显示：整数不带小数点，其余去掉多余的 0。"""
+    if value == int(value):
+        return str(int(value))
+    return f"{value:.6f}".rstrip("0").rstrip(".")
+
+
+def vote_rate_percent(rate):
+    """切歌比例（0~1）转成百分比文本（同网页端 voteRatePercent：最多 6 位小数）。"""
+    num = _room_state_number(rate)
+    if num is None:
+        return None
+    text = f"{round(num * 100.0, 6):.6f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def vote_count_value(value):
+    """固定票数：合法（正整数且 <= 2147483647）返回 int，否则返回 None。"""
+    num = _room_state_number(value)
+    if num is None or num != int(num) or num <= 0 or num > 2147483647:
+        return None
+    return int(num)
+
+
+def describe_vote_rule(settings) -> str:
+    """切歌规则摘要：固定票数模式显示「满 N 票切歌」，否则「切歌率 X%」。"""
+    settings = settings or {}
+    if str(settings.get("voteMode") or "") == "count":
+        count = vote_count_value(settings.get("voteThreshold"))
+        if count is not None:
+            return f"满 {count} 票切歌"
+    percent = vote_rate_percent(settings.get("voteRate"))
+    return f"切歌率 {percent}%" if percent is not None else "切歌率 待同步"
+
+
+def room_state_chips(settings) -> list:
+    """把 ROOM_STATE 拆成信息栏的标签（顺序与网页端 renderRoomState 一致）。
+
+    每项为 ``{"text": 显示文本, "state": on/off/pending/plain, "title": 悬停说明}``。
+    """
+    settings = settings or {}
+    chips = []
+
+    def add(text, state="plain", title=""):
+        chips.append({"text": text, "state": state, "title": title or text})
+
+    active = [name for key, name in ROOM_STATE_PLAYBACK_MODES
+              if settings.get(key) is True]
+    if not active:
+        add("普通播放")
+    for key, name in ROOM_STATE_PLAYBACK_MODES:
+        if settings.get(key) is True:
+            add(name, "on", f"{name}：开启")
+
+    for key, name in ROOM_STATE_PERMISSIONS:
+        short = name[2:]                      # 网页端 name.slice(2)：点歌 / 切歌
+        value = settings.get(key)
+        if value is True:
+            add("允许" + short, "on", f"{name}：允许")
+        elif value is False:
+            add("禁止" + short, "off", f"{name}：禁止")
+        else:
+            add(short + "待同步", "pending", f"{name}：待同步")
+
+    wait = _room_state_number(settings.get("pickWaitMinutes"))
+    if wait is not None and wait > 0:
+        add(f"进房 {_format_minutes(wait)} 分钟可点歌", "on")
+    else:
+        add("点歌无需等待", "off")
+
+    vote_wait = _room_state_number(settings.get("voteWaitMinutes"))
+    if vote_wait is not None and vote_wait > 0:
+        add(f"进房 {_format_minutes(vote_wait)} 分钟可投票", "on")
+    else:
+        add("投票无需等待", "off")
+
+    if settings.get("clearQueuedOnLeave") is False:
+        add("离房保留点歌", "off")
+    else:
+        add("离房清理点歌", "on")
+
+    if settings.get("defaultPlaylistRandom") is False:
+        add("默认列表顺序播放", "on")
+    else:
+        add("默认列表随机不重复", "on")
+    return chips
+
+
+def describe_room_state(settings) -> str:
+    """一行式房间状态摘要（同网页端 describeRoomState 的文案与顺序）。"""
+    settings = settings or {}
+    active = [name for key, name in ROOM_STATE_PLAYBACK_MODES
+              if settings.get(key) is True]
+    modes = " · ".join(active) if active else "普通播放"
+    search = settings.get("enableSearch")
+    search_text = ("允许点歌" if search is True else
+                   "禁止点歌" if search is False else "点歌待同步")
+    switch = settings.get("enableSwitch")
+    switch_text = ("允许切歌" if switch is True else
+                   "禁止切歌" if switch is False else "切歌待同步")
+    pick_wait = _room_state_number(settings.get("pickWaitMinutes"))
+    pick_wait_text = (f"进房 {_format_minutes(pick_wait)} 分钟可点歌"
+                      if pick_wait is not None and pick_wait > 0 else "点歌无需等待")
+    vote_wait = _room_state_number(settings.get("voteWaitMinutes")) or 0
+    vote_wait_text = (f"进房 {_format_minutes(vote_wait)} 分钟可投票"
+                      if vote_wait > 0 else "投票无需等待")
+    clear_text = ("离房保留点歌" if settings.get("clearQueuedOnLeave") is False
+                  else "离房清理点歌")
+    default_text = ("默认列表顺序播放" if settings.get("defaultPlaylistRandom") is False
+                    else "默认列表随机不重复")
+    return " · ".join((describe_vote_rule(settings), modes, search_text,
+                       switch_text, pick_wait_text, vote_wait_text,
+                       clear_text, default_text))
 
 
 # --------------------------------------------------------------------------- #
@@ -703,6 +847,7 @@ class RoomClient:
       queue       -> list[MUSIC]
       search      -> dict {songs: list, total: int, page: int}  点歌搜索结果
       members     -> list[member]  在线成员（/house/houseuser 的应答）
+      room-state  -> dict  ROOM_STATE 帧（切歌规则/播放模式/访客权限/等待时间等）
       good-mode   -> bool  房间「点赞排序」是否开启
       online      -> int
       chat        -> dict  (仅 show_chat=True 时)
@@ -737,6 +882,7 @@ class RoomClient:
         self.search_page = 1
         self.search_total = 0
         self.good_mode = False        # 房间是否开启「点赞排序」
+        self.room_state = None        # 最近一次 ROOM_STATE 帧 data（进房连接后由后端推送）
 
         self._thread = None
         self._loop = None
@@ -982,6 +1128,8 @@ class RoomClient:
             self.members = []
             self.online = 0
             self.connected = False
+            self.room_state = None
+            self.good_mode = False
             name = room_id
             if room_id in {r.get("id") for r in self.rooms}:
                 name = next((r.get("name") or room_id) for r in self.rooms if r.get("id") == room_id)
@@ -1008,6 +1156,8 @@ class RoomClient:
             self.online = 0
             self.connected = False
             self.room = None
+            self.room_state = None
+            self.good_mode = False
         self.session_id = ""
 
     async def _session_loop(self, room_id, password):
@@ -1032,12 +1182,18 @@ class RoomClient:
                     try:
                         # 发送 STOMP CONNECT 以便后续能发送指令（投票切歌等）。
                         # SockJS websocket 要求把帧放进 JSON 数组发送。
+                        # host 头：STOMP 1.1+ 规范要求；实测（2026-12-23）仅带 host 仍不会收到
+                        # ROOM_STATE，需像网页端一样订阅 /topic/chat 后后端才推送房间状态帧。
                         try:
                             await ws.send(json.dumps([stomp_frame(
                                 "CONNECT",
-                                {"accept-version": "1.1,1.0", "heart-beat": "0,0"})]))
+                                {"accept-version": "1.1,1.0", "host": self.host,
+                                 "heart-beat": "0,0"})]))
                         except Exception:
                             pass
+                        # 订阅 /topic/chat（与网页端一致，须在收到 CONNECTED 之后发）：
+                        # 实测（2026-12-23）不订阅时后端不会随连接推送 ROOM_STATE 房间状态帧。
+                        subscribed = False
                         with self._lock:
                             self.connected = True
                             pending, self._pending_cmds = self._pending_cmds, []
@@ -1051,6 +1207,14 @@ class RoomClient:
                             msg = await ws.recv()
                             if isinstance(msg, bytes):
                                 msg = msg.decode("utf-8", "replace")
+                            if not subscribed and "CONNECTED" in msg:
+                                subscribed = True
+                                try:
+                                    await ws.send(json.dumps([stomp_frame(
+                                        "SUBSCRIBE",
+                                        {"id": "sub-0", "destination": "/topic/chat"})]))
+                                except Exception:
+                                    pass
                             self._handle_frame(parse_frame(msg))
                     finally:
                         self._ws = None
@@ -1158,14 +1322,34 @@ class RoomClient:
             else:
                 enabled = str(data).strip().upper() == "GOOD"
             self.good_mode = enabled
+            if isinstance(self.room_state, dict):
+                updated = dict(self.room_state)
+                updated["goodModel"] = enabled
+                self.room_state = updated
+                self._emit("room-state", updated)     # 同步刷新信息栏里的「点赞排序」
             self._emit("good-mode", enabled)
 
-        elif mtype == "ROOM_STATE" and isinstance(data, dict):
-            # 房间状态（部分后端版本在进房时推送，含 goodModel）
-            mode = data.get("goodModel")
-            if isinstance(mode, bool) and mode != self.good_mode:
-                self.good_mode = mode
-                self._emit("good-mode", mode)
+        elif mtype == "ROOM_STATE":
+            # 房间状态帧（进房并完成 STOMP CONNECT 后由后端推送一次，字段同网页端）：
+            # {houseId, voteMode, voteRate, voteThreshold, goodModel, randomModel,
+            #  musicCircleModel, listCircleModel, enableSearch, enableSwitch,
+            #  pickWaitMinutes, voteWaitMinutes, clearQueuedOnLeave,
+            #  defaultPlaylistRandom, pickPolicy, likedMusicTags, dislikedMusicTags}
+            if code_ok and isinstance(data, dict):
+                cur_id = str((self.room or {}).get("id") or "")
+                state_id = str(data.get("houseId") or "")
+                if cur_id and state_id and state_id != cur_id:
+                    return                         # 切换房间过程中的旧房间状态，丢弃
+                snapshot = dict(data)
+                with self._lock:
+                    self.room_state = snapshot
+                    mode = snapshot.get("goodModel")
+                    prev_mode = self.good_mode
+                    if isinstance(mode, bool):
+                        self.good_mode = mode
+                self._emit("room-state", snapshot)
+                if isinstance(mode, bool) and mode != prev_mode:
+                    self._emit("good-mode", mode)
 
         elif mtype == "ONLINE":
             with self._lock:

@@ -86,12 +86,13 @@ try:
     import jusic_qr                          # 纯 Python 二维码（分享房间用）
     from jusic_core import (DEFAULT_HOST, MUSIC_API, SONG_SOURCE_CODES, UI_URL,
                             RoomClient, MpvEngine, DownloadCancelled,
-                            clean_nickname, download_file, get_mini_code,
+                            clean_nickname, describe_room_state, describe_vote_rule,
+                            download_file, get_mini_code,
                             guess_audio_ext, human_seconds, lyric_index,
                             member_display_name, member_joined_text,
                             member_role_label, parse_lyrics, room_share_url,
-                            sanitize_filename, song_album, song_unavailable,
-                            sort_rooms, source_code)
+                            room_state_chips, sanitize_filename, song_album,
+                            song_unavailable, sort_rooms, source_code)
     try:
         from jusic_tray import TrayIcon      # 纯 ctypes 托盘（Windows）
     except Exception:                        # 缺失/不支持时退化为普通最小化
@@ -519,9 +520,13 @@ class JusicGui:
         paned.add(left, weight=3)
         paned.add(right, weight=2)
 
+        # 房间状态信息栏（切歌规则 / 播放模式 / 访客权限 / 等待时间等，来自 ROOM_STATE 帧）
+        self._room_state_bar = self._build_room_state_bar(outer)
+        self._room_state_bar.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+
         # 状态栏
         status = ttk.Frame(outer, padding=(2, 4))
-        status.grid(row=1, column=0, sticky="ew")
+        status.grid(row=2, column=0, sticky="ew")
         self.status_var = tk.StringVar(value=f"后端 https://{self.args.host}{MUSIC_API} ｜ 未连接")
         ttk.Label(status, textvariable=self.status_var, foreground="#555").pack(side="left")
         self.mpv_var = tk.StringVar(value="mpv: …")
@@ -535,6 +540,106 @@ class JusicGui:
 
         # 每 10 分钟自动刷新一次房间列表（静默，不打断操作/不刷屏）
         self.root.after(10 * 60 * 1000, self._auto_refresh)
+
+    # ===================================================================== #
+    # 房间状态信息栏（ROOM_STATE 帧：切歌规则 / 播放模式 / 访客权限 / 等待时间等）
+    # ===================================================================== #
+    ROOM_STATE_HINT_DISCONNECTED = "连接房间后显示切歌率与播放模式"
+    ROOM_STATE_HINT_PENDING = "房间状态待同步"
+
+    def _room_state_palette(self) -> dict:
+        """信息栏配色（主题界面版覆写为跟随当前主题）。"""
+        try:
+            bg = self.root.cget("background")
+        except Exception:
+            bg = "#f0f0f0"
+        return {
+            "bg": bg, "label": "#777777", "rate": "#0a66c2",
+            "rate_bg": "#eaf2ff", "on": "#0a8a5f", "off": "#777777",
+            "pending": "#a86000", "plain": "#555555",
+        }
+
+    def _build_room_state_bar(self, parent):
+        """构建房间状态信息栏（经典/主题两套界面共用，主题版只换配色与摆放位置）。"""
+        pal = self._room_state_palette()
+        bar = ttk.Frame(parent, padding=(4, 2))
+        bar.columnconfigure(2, weight=1)
+        self._room_state_bar = bar
+        self._room_state_label = tk.Label(
+            bar, text="房间状态", fg=pal["label"], bg=pal["bg"],
+            font=(FONT, 8, "bold"))
+        self._room_state_label.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self._room_state_rate = tk.Label(
+            bar, text="", fg=pal["rate"], bg=pal["rate_bg"],
+            font=(FONT, 9, "bold"), padx=6, pady=1)
+        self._room_state_rate.grid(row=0, column=1, sticky="w", padx=(0, 8))
+        self._room_state_chips = tk.Frame(bar, bg=pal["bg"])
+        self._room_state_chips.grid(row=0, column=2, sticky="ew")
+        self._room_state_chips.bind("<Configure>", self._layout_room_state_chips)
+        self._room_state_chip_widgets = []
+        self._room_state = None
+        self._render_room_state(None)
+        return bar
+
+    def _render_room_state(self, state):
+        """按最新房间状态重绘信息栏；state 为空时显示提示文案。"""
+        bar = getattr(self, "_room_state_bar", None)
+        if bar is None:
+            return
+        pal = self._room_state_palette()
+        self._room_state_label.configure(fg=pal["label"], bg=pal["bg"])
+        self._room_state_chips.configure(bg=pal["bg"])
+        for widget in self._room_state_chip_widgets:
+            try:
+                widget.destroy()
+            except Exception:
+                pass
+        self._room_state_chip_widgets = []
+        if not isinstance(state, dict):
+            connected = bool(getattr(getattr(self, "client", None), "connected", False))
+            hint = (self.ROOM_STATE_HINT_PENDING if connected
+                    else self.ROOM_STATE_HINT_DISCONNECTED)
+            self._room_state_rate.configure(text=hint, fg=pal["off"], bg=pal["bg"])
+            return
+        self._room_state_rate.configure(
+            text=describe_vote_rule(state), fg=pal["rate"], bg=pal["rate_bg"])
+        for chip in room_state_chips(state):
+            color = pal.get(chip.get("state") or "plain", pal["plain"])
+            widget = tk.Label(
+                self._room_state_chips, text="● " + chip["text"], fg=color,
+                bg=pal["bg"], font=(FONT, 9))
+            self._room_state_chip_widgets.append(widget)
+        self._layout_room_state_chips()
+
+    def _layout_room_state_chips(self, event=None):
+        """把状态标签按可用宽度自动折行排列（窗口变窄时也不被截断）。"""
+        frame = getattr(self, "_room_state_chips", None)
+        if frame is None:
+            return
+        try:
+            width = frame.winfo_width()
+        except Exception:
+            return
+        if width <= 1:
+            width = 100000                    # 尚未完成布局：先排成一行
+        row = col = 0
+        used = 0
+        gap = 6
+        for widget in getattr(self, "_room_state_chip_widgets", []):
+            try:
+                w = widget.winfo_reqwidth()
+            except Exception:
+                continue
+            if col and used + w + gap > width:
+                row += 1
+                col = 0
+                used = 0
+            try:
+                widget.grid(row=row, column=col, sticky="w", padx=(0, gap), pady=1)
+            except Exception:
+                pass
+            used += w + gap
+            col += 1
 
     def _sync_chat_text(self):
         """把“显示聊天”复选框渲染成 ☑️/☐ 文本，并同步是否接收聊天事件。"""
@@ -616,6 +721,8 @@ class JusicGui:
 
     def _leave(self):
         self.client.leave_room()
+        self._room_state = None
+        self._render_room_state(None)
         self._log("已离开房间", "muted")
 
     def _skip_vote(self):
@@ -2295,6 +2402,8 @@ class JusicGui:
             name = info.get("name") if info else ""
             self.room_var.set(f"房间：{name or '—'}")
             self.status_var.set(f"后端 https://{self.args.host}{MUSIC_API} ｜ 已连接 {name}")
+            self._room_state = None       # 新房间：等 ROOM_STATE 帧到达后再显示
+            self._render_room_state(None)
             self._clear_lyrics()          # 新房间：先清空上一房间歌词
             self._liked_ids.clear()       # 新房间：清空本地点赞去重记录
             self._picked_ids.clear()      # 新房间：自己点过的歌也随之失效
@@ -2327,6 +2436,9 @@ class JusicGui:
         elif event == "good-mode":
             self._log("房间点赞排序：" + ("已开启（点赞会调整播放顺序）" if data
                                           else "未开启（点赞不影响播放顺序）"), "muted")
+        elif event == "room-state":
+            self._room_state = dict(data) if isinstance(data, dict) else None
+            self._render_room_state(self._room_state)
         elif event == "online":
             self.online_var.set(f"在线 {data} 人")
         elif event == "queue":
