@@ -360,9 +360,19 @@ def publish_github(repo, token, args, ver, items):
             rel = gh_create(repo, token, tag, title, args.notes_text, args.prerelease)
             log(f"         release 创建成功（id={rel.get('id')}）")
 
-    existing = {a.get("name") for a in (rel.get("assets") or [])}
+    # GitHub 会把附件名里的空格规范成点号（"X 2.0.3.exe" → "X.2.0.3.exe"），
+    # 比对“已存在”时同时按原名与规范化后的名字判断，否则中途失败重跑会把
+    # 已上传的附件再传一次而报 HTTP 422 already_exists
+    def _gh_name(text):
+        return re.sub(r"\s+", ".", str(text or "").strip())
+
+    existing = set()
+    for asset in rel.get("assets") or []:
+        raw = str(asset.get("name") or "")
+        existing.add(raw)
+        existing.add(_gh_name(raw))
     for path, name, _ in items:
-        if name in existing:
+        if name in existing or _gh_name(name) in existing:
             log(f"         已存在同名附件，跳过: {name}")
             continue
         if args.dry_run:
