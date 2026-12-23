@@ -182,6 +182,12 @@ python jusic_room_player.py --mpv "C:\Program Files\MPV Player\mpv.exe"
   二维码由纯 Python 生成（`jusic_qr.py`，不引入第三方库）。密码房按网页端规则把密码写入链接，
   请只分享给可信的朋友；
 - **“显示聊天”默认开启**（☑️/☐ 样式，可在设置里开关）；房间列表**每 10 分钟自动刷新**一次（静默进行并保留选中项）；
+- **版本更新检查（GitHub / Gitee）**：底部状态栏右侧有「检查更新」入口，点击后**并发查询两个仓库的最新 Release**
+  （任一来源失败不影响另一个，版本号按数字逐段比较，2.0.10 > 2.0.9）。发现新版本时状态栏显示「🆕 新版本 vX.Y.Z」，
+  弹窗列出当前/最新版本、各来源查询结果、Release 说明，并可直接**打开发布页**或**复制与当前界面匹配的下载链接**
+  （经典/主题 × 单文件/便携）。默认**启动时自动检查**（有新版本才弹窗，已是最新或查询失败只写日志）；
+  弹窗里可勾选/取消「启动时自动检查更新」，开关保存在 `%APPDATA%\JusicRoomPlayer\ui.json` 的 `auto_check_update`。
+  检查逻辑在 `jusic_update.py`（仅标准库），也可命令行运行 `python jusic_update.py` 自测；
 - **最小化到系统托盘**：点最小化按钮后窗口收进托盘图标（后台继续播放，不占任务栏）；
   **双击**托盘图标恢复窗口，**右键**图标弹出菜单可选“显示主界面 / 退出程序”
   （Windows 11 若图标被折叠进溢出区，点任务栏右下角 `^` 即可看到，可拖出固定）；
@@ -197,8 +203,10 @@ python jusic_room_player.py --mpv "C:\Program Files\MPV Player\mpv.exe"
   切明/暗，二者组合就是 **30 种主题**；点「全部主题 ▾」可展开完整列表，里面还有
   「明暗一键切换」和「随机换一个主题」；
 - **快捷键**：`Ctrl+T`（或 `F2`）明暗对调；
-- **记住设置**：主题与窗口大小写在 `%APPDATA%\JusicRoomPlayer\ui.json`，
+- **记住设置**：主题、窗口大小与「自动检查更新」开关写在 `%APPDATA%\JusicRoomPlayer\ui.json`，
   下次启动自动恢复（想重置直接删掉该文件；也可用 `--theme` 临时指定）；
+- **版本更新检查**：底部状态栏的「检查更新」入口与经典界面共用同一套逻辑（`jusic_update.py`），
+  弹窗使用 ttk 控件并随当前主题着色；
 - **深色适配**：歌词/日志文本、次要文字，以及分享/点歌/关于等弹窗的文字配色都会
   随主题一起调整，暗色下同样清晰；
 - **播放进度条**：当前播放区多了带时间（`已播 / 总长`）的进度条，与歌词同一时钟；
@@ -335,6 +343,7 @@ build_exe_dir.bat
 ├─ jusic_gui_bootstrap.pyw    # 主题界面版的无控制台双击启动器
 ├─ jusic_tray.py          # 系统托盘（Windows，纯 ctypes 调 Win32，最小化驻留）
 ├─ jusic_qr.py            # 纯 Python 二维码生成（分享房间用，零第三方依赖）
+├─ jusic_update.py        # 版本更新检查（并发查询 GitHub / Gitee 最新 Release，仅标准库）
 ├─ requirements.txt       # 依赖：websockets（+ 主题界面版所需的 ttkbootstrap）
 ├─ run.bat                # 命令行版一键启动
 ├─ run_gui.bat            # GUI（带控制台输出）备用启动

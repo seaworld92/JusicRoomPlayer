@@ -65,6 +65,7 @@ if not getattr(sys, "frozen", False):
 # 业务逻辑与工具函数全部来自既有前端（导入会做依赖自检并弹出友好错误框）
 from jusic_gui import FONT, JusicGui, _fatal_error            # noqa: E402
 from jusic_core import DEFAULT_HOST, MUSIC_API, human_seconds  # noqa: E402
+import jusic_update                                            # noqa: E402
 
 try:
     import ttkbootstrap as ttb
@@ -88,30 +89,24 @@ _FG_MAP = {
 
 
 # ===================================================================== #
-# 设置持久化（记住上次用的主题和窗口大小）
+# 设置持久化（记住上次用的主题、窗口大小与「自动检查更新」等开关）
+# 读写逻辑统一放在 jusic_update（经典界面也要用同一份配置），这里只做转发
 # ===================================================================== #
 def _settings_path() -> str:
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "JusicRoomPlayer", "ui.json")
+    return jusic_update.settings_path()
 
 
 def _load_settings() -> dict:
-    try:
-        with open(_settings_path(), encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    data = jusic_update.load_settings()
+    # 「自动检查更新」开关由 jusic_update 直接读写，不放进本类的缓存字典，
+    # 否则切换主题/关闭窗口时会把启动时读到的旧值写回、覆盖用户在弹窗里的修改
+    data.pop(jusic_update.AUTO_CHECK_KEY, None)
+    return data
 
 
 def _save_settings(data: dict) -> None:
-    path = _settings_path()
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    # merge=True：先读盘再合并，避免覆盖经典界面刚写入的 auto_check_update 等键
+    jusic_update.save_settings(data, merge=True)
 
 
 def _theme_families(names) -> list:
@@ -129,6 +124,8 @@ def _theme_families(names) -> list:
 # ===================================================================== #
 class BootstrapGui(JusicGui):
     """ttkbootstrap 主题界面：布局与皮肤替换，全部功能继承自 JusicGui。"""
+
+    THEME_UI = True                  # 更新检查挑下载附件时优先选文件名带 Theme 的
 
     def __init__(self, root, args):
         # 这几个属性要在 super().__init__()（内部会调用 _build_ui）之前就位
@@ -616,6 +613,11 @@ class BootstrapGui(JusicGui):
         self._theme_status = tk.StringVar(value="")
         self._muted(bar, textvariable=self._theme_status, font=(FONT, 9)).pack(
             side="right", padx=(0, 12))
+        # 版本更新入口（点击检查 GitHub / Gitee 上的最新版本；发现新版本时文字会变成提示）
+        self._update_label = ttb.Label(bar, text="检查更新", font=(FONT, 8),
+                                       bootstyle="info", cursor="hand2")
+        self._update_label.pack(side="right", padx=(8, 0))
+        self._update_label.bind("<Button-1>", lambda e: self._on_update_click())
         # 角落：版本号 + 开源协议与致谢入口
         about = ttb.Label(bar, text=f"ℹ 关于 · v{self._version} · GPL-3.0",
                           font=(FONT, 8), bootstyle="info", cursor="hand2")

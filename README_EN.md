@@ -180,6 +180,13 @@ affecting the current room. After a disconnect it reconnects automatically with 
   QR codes are generated in pure Python (`jusic_qr.py`, no third-party library). For password-protected rooms the password is embedded in the link following the web UI's rules,
   so only share it with people you trust;
 - **"显示聊天" (Show chat) is on by default** (☑️/☐ checkbox, toggleable in settings); the room list **auto-refreshes every 10 minutes** (silently, keeping the selection);
+- **Update check (GitHub / Gitee)**: click "检查更新" on the right side of the bottom status bar to query the latest Release of both
+  repositories concurrently (one failing source does not block the other; versions are compared numerically, 2.0.10 > 2.0.9).
+  When a newer version exists the status bar shows "🆕 新版本 vX.Y.Z" and a dialog lists the current/latest versions, per-source results
+  and the release notes, with buttons to open the release page or copy the download link matching the running UI
+  (classic/themed × single-file/portable). Auto-check on startup is **on by default** (it only pops up when an update is found);
+  untick "启动时自动检查更新" in that dialog to turn it off (stored as `auto_check_update` in `%APPDATA%\JusicRoomPlayer\ui.json`).
+  The logic lives in `jusic_update.py` (standard library only) and can be verified with `python jusic_update.py`;
 - **Minimize to system tray**: clicking minimize hides the window into a tray icon (playback continues in the background, no taskbar entry);
   **double-click** the tray icon to restore, **right-click** for a menu with "Show main window / Quit"
   (on Windows 11, if the icon is collapsed into the overflow area, click `^` at the bottom-right of the taskbar to see it — you can drag it out to pin it);
@@ -195,8 +202,10 @@ The same feature set with a ttkbootstrap Bootstrap-style skin; the highlight is 
   light/dark, giving **30 themes** in combination; "全部主题 ▾" expands the full list, which also offers
   "toggle light/dark" and "pick a random theme";
 - **Shortcut**: `Ctrl+T` (or `F2`) toggles light/dark;
-- **Settings are remembered**: theme and window size are stored in `%APPDATA%\JusicRoomPlayer\ui.json` and restored
+- **Settings are remembered**: theme, window size and the auto-update-check toggle are stored in `%APPDATA%\JusicRoomPlayer\ui.json` and restored
   on next launch (delete the file to reset; `--theme` can override it temporarily);
+- **Update check**: the "检查更新" entry in the bottom status bar shares the same logic as the classic UI (`jusic_update.py`);
+  the dialog uses ttk widgets and follows the current theme's colors;
 - **Dark-mode adaptation**: lyric/log text, secondary text, and the text colors of the share/request/about dialogs all
   follow the theme, staying legible in dark mode too;
 - **Playback progress bar**: the current-song area gains a progress bar with times (`elapsed / total`), driven by the same clock as the lyrics;
@@ -333,6 +342,7 @@ local-music-player/
 ├─ jusic_gui_bootstrap.pyw    # console-free double-click launcher for the themed UI
 ├─ jusic_tray.py          # system tray (Windows; pure ctypes into Win32; minimize-to-tray)
 ├─ jusic_qr.py            # pure-Python QR code generator (for room sharing; zero third-party dependencies)
+├─ jusic_update.py        # update check (queries latest GitHub / Gitee Release concurrently; stdlib only)
 ├─ requirements.txt       # dependencies: websockets (+ ttkbootstrap for the themed UI)
 ├─ run.bat                # one-click launcher for the CLI
 ├─ run_gui.bat            # alternative launcher for the GUI (with console output)

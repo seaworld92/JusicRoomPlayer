@@ -84,6 +84,7 @@ def _fatal_error(msg: str) -> None:
 try:
     import websockets  # noqa: F401
     import jusic_qr                          # 纯 Python 二维码（分享房间用）
+    import jusic_update                      # 版本更新检查（GitHub / Gitee Releases）
     from jusic_core import (DEFAULT_HOST, MUSIC_API, SONG_SOURCE_CODES, UI_URL,
                             RoomClient, MpvEngine, DownloadCancelled,
                             clean_nickname, describe_room_state, describe_vote_rule,
@@ -218,6 +219,7 @@ def save_favorites(songs, path="") -> bool:
 class JusicGui:
     # 「我的收藏」列表列定义（列 id, 表头文字）：点表头即可按该列排序
     FAV_COLUMNS = (("n", "歌曲"), ("a", "歌手 · 专辑"), ("s", "音源"), ("d", "时长"))
+    THEME_UI = False             # 主题界面版（BootstrapGui）覆写为 True，用于挑对下载附件
 
     def __init__(self, root: tk.Tk, args):
         self.root = root
@@ -279,6 +281,14 @@ class JusicGui:
         # 服务端的应答是 NOTICE 帧（可能是非 20000 的失败提示），用它提示到对应界面。
         self._pick_pending = []
 
+        # 版本更新检查（GitHub / Gitee Releases）
+        self._update_checking = False    # 是否有检查请求在途
+        self._update_result = None       # 最近一次检查结果
+        self._update_win = None          # 「检查更新」窗口
+        self._update_auto_var = None     # 窗口里的「自动检查更新」勾选变量
+        self._update_auto_chk = None     # 勾选框控件（☑️/☐ 文本样式）
+        self._update_label = None        # 状态栏「检查更新」入口
+
         # 未显式指定 mpv 时，优先使用打进 exe 的内置 mpv
         mpv_path = args.mpv or bundled_mpv_path()
         self.client = RoomClient(host=args.host, volume=args.volume,
@@ -289,6 +299,12 @@ class JusicGui:
         if self._favorites:
             self._log(f"已载入 {len(self._favorites)} 首本地收藏（点「我的收藏…」查看）", "muted")
         root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # 启动后延迟自动检查最新版本（用户可在「检查更新」窗口里取消勾选关闭）
+        try:
+            if jusic_update.auto_check_enabled():
+                self.root.after(1500, lambda: self._check_for_update(auto=True))
+        except Exception:
+            pass
 
     # ===================================================================== #
     # UI 搭建
@@ -531,6 +547,11 @@ class JusicGui:
         ttk.Label(status, textvariable=self.status_var, foreground="#555").pack(side="left")
         self.mpv_var = tk.StringVar(value="mpv: …")
         ttk.Label(status, textvariable=self.mpv_var, foreground="#888").pack(side="right")
+        # 版本更新入口（点击检查 GitHub / Gitee 上的最新版本；发现新版本时文字会变成提示）
+        self._update_label = tk.Label(status, text="检查更新", fg="#0a66c2", cursor="hand2",
+                                      font=(FONT, 8), bg=self.root.cget("bg"))
+        self._update_label.pack(side="right", padx=(8, 2))
+        self._update_label.bind("<Button-1>", lambda e: self._on_update_click())
         # 角落：版本号 + 开源协议与致谢入口（点击查看详情）
         about_label = tk.Label(status, text=f"ℹ 关于 · v{self._version} · GPL-3.0",
                                fg="#0a66c2", cursor="hand2",
@@ -2271,6 +2292,275 @@ class JusicGui:
         text.configure(state="disabled")
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(2, 8))
 
+    # ---------------- 版本更新检查（GitHub / Gitee Releases） ---------------- #
+    def _is_theme_ui(self) -> bool:
+        """当前是否主题界面版（用于挑选对应的下载附件）。"""
+        return bool(getattr(self, "THEME_UI", False))
+
+    def _set_update_label(self, text):
+        """更新状态栏「检查更新」入口的文字（主题界面版是 ttb.Label，通用 configure）。"""
+        label = getattr(self, "_update_label", None)
+        if label is None:
+            return
+        try:
+            label.configure(text=text)
+        except Exception:
+            pass
+
+    def _on_update_click(self):
+        """点击状态栏「检查更新」：已有“发现新版本”的结果时直接看详情，否则重新查询。"""
+        result = getattr(self, "_update_result", None)
+        if (isinstance(result, dict) and result.get("has_update")
+                and not getattr(self, "_update_checking", False)):
+            self._show_update_dialog(result, auto=False)
+            return
+        self._check_for_update(auto=False)
+
+    def _check_for_update(self, auto=False):
+        """后台线程查询 GitHub / Gitee 的最新 Release，结果经事件队列回到 UI 线程。"""
+        if getattr(self, "_update_checking", False):
+            if not auto:
+                self._log("正在检查更新，请稍候…", "muted")
+            return
+        self._update_checking = True
+        self._set_update_label("检查更新中…")
+        if not auto:
+            self._log("正在检查更新（GitHub / Gitee）…", "muted")
+        current = getattr(self, "_version", "") or self._app_version()
+
+        def worker():
+            try:
+                result = jusic_update.check_for_update(current)
+            except Exception as exc:         # 兜底：任何异常都要让界面恢复可用
+                result = {"current": current, "ok": False, "has_update": False,
+                          "latest": "", "sources": [], "best": None,
+                          "summary": "", "error": str(exc) or exc.__class__.__name__}
+            self.evq.put(("update-result", {"auto": bool(auto), "result": result}))
+
+        try:
+            threading.Thread(target=worker, name="jusic-update-check",
+                             daemon=True).start()
+        except Exception as exc:
+            self._update_checking = False
+            self._set_update_label("检查更新")
+            self._log(f"检查更新失败：{exc}", "warn")
+
+    def _on_update_result(self, payload):
+        """处理检查结果：自动检查仅在有新版本时弹窗；手动检查总会给出反馈。"""
+        payload = payload or {}
+        result = payload.get("result") or {}
+        auto = bool(payload.get("auto"))
+        self._update_checking = False
+        self._update_result = result
+        current = (result.get("current") or getattr(self, "_version", "")
+                   or self._app_version())
+        if not result.get("ok"):
+            self._set_update_label("检查更新")
+            error = result.get("error") or "网络不可用"
+            self._log(f"[更新] 检查失败：{error}", "warn")
+            if not auto:
+                messagebox.showwarning(
+                    "检查更新失败",
+                    "无法从 GitHub / Gitee 获取最新版本信息：\n\n" + error
+                    + "\n\n请检查网络后重试。", parent=self.root)
+            return
+        summary = result.get("summary") or ""
+        latest = result.get("latest") or ""
+        if result.get("has_update"):
+            self._set_update_label(f"🆕 新版本 v{latest}")
+            self._log(f"[更新] 发现新版本 v{latest}（当前 v{current}）· {summary}", "good")
+            self._show_update_dialog(result, auto=auto)
+        else:
+            self._set_update_label("已是最新")
+            self._log(f"[更新] 已是最新版本 v{current} · {summary}", "muted")
+            if not auto:
+                self._show_update_dialog(result, auto=auto)
+
+    def _show_update_dialog(self, result, auto=False):
+        """「检查更新」窗口：版本对比、各来源结果、更新说明、下载入口与自动检查开关。"""
+        old = getattr(self, "_update_win", None)
+        if old is not None:
+            try:
+                if old.winfo_exists():
+                    old.destroy()
+            except Exception:
+                pass
+            self._update_win = None
+        try:
+            win = tk.Toplevel(self.root)
+        except Exception:
+            return
+        self._update_win = win
+        win.title("检查更新")
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_update_dialog(win))
+        win.bind("<Escape>", lambda e: self._close_update_dialog(win))
+        try:                                    # 就近于主窗口显示，避免贴着屏幕边缘
+            self.root.update_idletasks()
+            win.geometry(f"+{self.root.winfo_rootx() + 90}+{self.root.winfo_rooty() + 70}")
+        except Exception:
+            pass
+
+        current = result.get("current") or ""
+        latest = result.get("latest") or ""
+        has_update = bool(result.get("has_update"))
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+
+        if has_update:
+            head_text = f"发现新版本：v{latest}（当前 v{current}）"
+        else:
+            head_text = f"当前已是最新版本：v{current}"
+        ttk.Label(body, text=head_text, font=(FONT, 12, "bold")).pack(anchor="w")
+
+        # 各来源查询结果（GitHub / Gitee 各占一行；一个失败不影响另一个）
+        source_box = ttk.Frame(body)
+        source_box.pack(fill="x", pady=(8, 0))
+        for item in result.get("sources") or []:
+            if item.get("ok"):
+                newer = jusic_update.is_newer(item.get("version", ""), current)
+                text = (f"● {item.get('source')}：v{item.get('version')}"
+                        f"（{'有更新' if newer else '已是最新'}）")
+                color = "#0a6" if newer else "#666"
+            else:
+                text = (f"● {item.get('source')}：查询失败 — "
+                        f"{item.get('error') or '未知错误'}")
+                color = "#a60"
+            ttk.Label(source_box, text=text, font=(FONT, 9), foreground=color,
+                      wraplength=560, justify="left").pack(anchor="w")
+
+        # 更新说明（版本最高那个来源的 Release 正文摘录）
+        best = result.get("best") or {}
+        notes = jusic_update.release_notes_excerpt(best.get("notes") or "")
+        if notes:
+            ttk.Label(body, text="更新说明：", font=(FONT, 9, "bold")).pack(
+                anchor="w", pady=(10, 2))
+            notes_box = ttk.Frame(body)
+            notes_box.pack(fill="both", expand=True)
+            notes_text = tk.Text(notes_box, width=72, height=11, wrap="word",
+                                 font=(FONT, 9), relief="flat", padx=8, pady=6)
+            notes_scroll = ttk.Scrollbar(notes_box, orient="vertical",
+                                         command=notes_text.yview)
+            notes_text.configure(yscrollcommand=notes_scroll.set)
+            notes_text.pack(side="left", fill="both", expand=True)
+            notes_scroll.pack(side="right", fill="y")
+            notes_text.insert("1.0", notes)
+            notes_text.configure(state="disabled")
+
+        # 下载入口：每个查询成功的来源一个发布页按钮 + 匹配当前界面的附件直链
+        ok_sources = [item for item in (result.get("sources") or []) if item.get("ok")]
+        ok_sources.sort(
+            key=lambda it: 0 if jusic_update.is_newer(it.get("version", ""), current) else 1)
+        action_row = ttk.Frame(body)
+        action_row.pack(fill="x", pady=(10, 0))
+        for item in ok_sources:
+            url = item.get("url") or item.get("page_url") or ""
+            ttk.Button(action_row, text=f"打开发布页（{item.get('source')}）",
+                       command=lambda u=url: self._open_update_url(u)).pack(
+                side="left", padx=(0, 6))
+        chosen = jusic_update.pick_asset(
+            best, theme_ui=self._is_theme_ui(),
+            prefer_portable=not getattr(sys, "frozen", False))
+        if chosen:
+            ttk.Button(action_row, text="复制下载链接",
+                       command=lambda a=chosen: self._copy_update_link(a)).pack(
+                side="left", padx=(0, 6))
+
+        # 自动检查开关 + 重新检查 / 关闭
+        option_row = ttk.Frame(body)
+        option_row.pack(fill="x", pady=(10, 0))
+        self._update_auto_var = tk.BooleanVar(value=jusic_update.auto_check_enabled())
+        # 用 ☑️/☐ 文本样式（与“显示聊天”一致）：ttk 默认勾选框在 Windows 下显示“☒”叉号，这里改成对勾
+        self._update_auto_chk = tk.Checkbutton(
+            option_row, text="", variable=self._update_auto_var,
+            indicatoron=False, relief="flat", anchor="w", cursor="hand2",
+            font=(FONT, 9), highlightthickness=0, borderwidth=0,
+            command=self._on_auto_update_toggle)
+        self._update_auto_chk.pack(side="left")
+        self._sync_update_auto_check()
+        ttk.Button(option_row, text="关闭", width=8,
+                   command=lambda: self._close_update_dialog(win)).pack(side="right")
+        ttk.Button(option_row, text="重新检查",
+                   command=lambda: self._recheck_update(win)).pack(
+            side="right", padx=(0, 6))
+
+        hint = "检查依据：GitHub / Gitee 仓库的最新 Release"
+        if result.get("checked_at"):
+            hint += f" · 检查时间 {result.get('checked_at')}"
+        ttk.Label(body, text=hint, font=(FONT, 8), foreground="#888").pack(
+            anchor="w", pady=(8, 0))
+
+    def _close_update_dialog(self, win=None):
+        target = win or getattr(self, "_update_win", None)
+        if target is not None:
+            try:
+                target.destroy()
+            except Exception:
+                pass
+        if target is getattr(self, "_update_win", None):
+            self._update_win = None
+        self._update_auto_var = None
+        self._update_auto_chk = None
+
+    def _sync_update_auto_check(self):
+        """把「启动时自动检查更新」勾选框渲染成 ☑️/☐ 文本（不用默认的叉号样式）。"""
+        check = getattr(self, "_update_auto_chk", None)
+        variable = getattr(self, "_update_auto_var", None)
+        if check is None or variable is None:
+            return
+        try:
+            on = bool(variable.get())
+            check.configure(text=("☑️ 启动时自动检查更新" if on else "☐ 启动时自动检查更新"),
+                            fg=("#0a6" if on else "#666"))
+        except Exception:
+            pass
+
+    def _recheck_update(self, win=None):
+        """「重新检查」：关掉当前窗口并重新查询。"""
+        self._close_update_dialog(win)
+        self._update_result = None
+        self._check_for_update(auto=False)
+
+    def _on_auto_update_toggle(self):
+        """勾选/取消「启动时自动检查更新」：立即写入 ui.json，下次启动生效。"""
+        variable = getattr(self, "_update_auto_var", None)
+        if variable is None:
+            return
+        try:
+            enabled = bool(variable.get())
+        except Exception:
+            return
+        self._sync_update_auto_check()
+        if jusic_update.set_auto_check(enabled):
+            self._log("自动检查更新："
+                      + ("已开启（下次启动生效）" if enabled else "已关闭"), "muted")
+        else:
+            self._log("保存「自动检查更新」设置失败（配置目录不可写）", "warn")
+
+    def _open_update_url(self, url):
+        if not url:
+            return
+        try:
+            webbrowser.open(url)
+            self._log("已在浏览器中打开发布页", "muted")
+        except Exception as exc:
+            self._log(f"打开浏览器失败：{exc}", "warn")
+
+    def _copy_update_link(self, asset):
+        url = str((asset or {}).get("url") or "")
+        name = str((asset or {}).get("name") or "")
+        if not url:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+            self.root.update_idletasks()
+        except Exception as exc:
+            self._log(f"复制下载链接失败：{exc}", "warn")
+            return
+        self._log(f"已复制下载链接：{name or url}", "good")
+
     # ---------------- 系统托盘（最小化驻留） ---------------- #
     def _init_tray(self):
         """创建系统托盘图标；不可用时退化为普通最小化（不影响主功能）。"""
@@ -2479,6 +2769,8 @@ class JusicGui:
             self._on_close()
         elif event == "log":
             self._log(data, "muted")
+        elif event == "update-result":
+            self._on_update_result(data or {})
         elif event == "error":
             self._log(f"[错误] {data}", "warn")
             self.status_var.set(f"后端 https://{self.args.host}{MUSIC_API} ｜ {data}")
